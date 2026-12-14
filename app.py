@@ -1,7 +1,9 @@
 import streamlit as st
 import plotly.express as px
+import plotly.graph_objects as go
+import networkx as nx
 from analysis import (load_data, extract_nouns, word_freq, DEFAULT_STOP,
-                      monthly_trend, articles_with)
+                      monthly_trend, articles_with, cooccurrence, detect_groups)
 
 st.set_page_config(page_title="뉴스 텍스트마이닝", layout="wide")
 st.title("뉴스 텍스트마이닝")
@@ -35,7 +37,7 @@ st.write(
     f"({view['날짜'].min():%Y-%m-%d} ~ {view['날짜'].max():%Y-%m-%d})"
 )
 
-tab1, tab2, tab3 = st.tabs(["단어 빈도", "월별 추이", "기사 찾기"])
+tab1, tab2, tab3, tab4 = st.tabs(["단어 빈도", "월별 추이", "기사 찾기", "단어 네트워크"])
 
 # ── 탭 1: 단어 빈도 ──
 with tab1:
@@ -73,3 +75,55 @@ with tab3:
                 "URL": st.column_config.LinkColumn("원문"),
             },
         )
+
+# ── 탭 4: 단어 네트워크 ──
+with tab4:
+    c1, c2 = st.columns(2)
+    top_n = c1.slider("네트워크에 넣을 단어 수", 20, 100, 50)
+    min_c = c2.slider("최소 동시출현 기사 수 (이보다 적으면 선을 안 그림)", 2, 200, 20)
+
+    G = cooccurrence(view["토큰"], stopwords, top_n, min_c)
+
+    if G.number_of_nodes() == 0:
+        st.info("연결된 단어가 없어요. '최소 동시출현 기사 수'를 낮춰 보세요.")
+    else:
+        groups = detect_groups(G)
+        pos = nx.spring_layout(G, k=0.6, seed=42, weight="weight")
+        palette = px.colors.qualitative.Set2
+
+        # 선 (단어 사이 연결)
+        edge_x, edge_y = [], []
+        for a, b in G.edges():
+            edge_x += [pos[a][0], pos[b][0], None]
+            edge_y += [pos[a][1], pos[b][1], None]
+        fig4 = go.Figure()
+        fig4.add_trace(go.Scatter(x=edge_x, y=edge_y, mode="lines",
+                                  line=dict(width=0.5, color="#bbbbbb"),
+                                  hoverinfo="none"))
+
+        # 점 (단어). 크기 = 등장 기사 수, 색 = 그룹
+        nodes = list(G.nodes())
+        freqs = [G.nodes[w]["freq"] for w in nodes]
+        max_f = max(freqs)
+        fig4.add_trace(go.Scatter(
+            x=[pos[w][0] for w in nodes], y=[pos[w][1] for w in nodes],
+            mode="markers+text", text=nodes, textposition="top center",
+            marker=dict(size=[10 + 30 * f / max_f for f in freqs],
+                        color=[palette[groups[w] % len(palette)] for w in nodes],
+                        line=dict(width=1, color="white")),
+            hovertext=[f"{w}: {f:,}건" for w, f in zip(nodes, freqs)],
+            hoverinfo="text",
+        ))
+        fig4.update_layout(showlegend=False, height=700,
+                           xaxis=dict(visible=False), yaxis=dict(visible=False),
+                           margin=dict(l=0, r=0, t=20, b=0))
+        st.plotly_chart(fig4, use_container_width=True)
+        st.caption("점 크기 = 그 단어가 나온 기사 수, 선 = 같은 기사에 함께 나온 단어, "
+                   "색 = 서로 촘촘히 이어진 단어 그룹")
+
+        # 그룹별 단어 목록
+        st.subheader("단어 그룹")
+        for gid in sorted(set(groups.values())):
+            members = sorted([w for w in nodes if groups[w] == gid],
+                             key=lambda w: -G.nodes[w]["freq"])
+            st.markdown(f"**그룹 {gid + 1}** ({len(members)}개): " + ", ".join(members))

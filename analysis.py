@@ -1,5 +1,8 @@
 from collections import Counter
+from itertools import combinations
 import pandas as pd
+import networkx as nx
+from networkx.algorithms.community import greedy_modularity_communities
 from kiwipiepy import Kiwi
 
 kiwi = Kiwi()
@@ -43,10 +46,10 @@ def word_freq(token_lists, stopwords, n=30):
 def monthly_trend(df, words):
     """단어별로, 그 단어가 나온 기사 수와 비율을 월별로 센다."""
     month = df["날짜"].dt.to_period("M").astype(str)
-    total = df.groupby(month).size()                    # 월별 전체 기사 수
+    total = df.groupby(month).size()
     rows = []
     for w in words:
-        has = df["토큰"].apply(lambda toks: w in toks)    # 기사에 그 단어가 있는가
+        has = df["토큰"].apply(lambda toks: w in toks)
         cnt = has.groupby(month).sum()
         for m in total.index:
             c = int(cnt.get(m, 0))
@@ -60,3 +63,33 @@ def articles_with(df, word):
     mask = df["토큰"].apply(lambda toks: word in toks)
     cols = ["날짜", "언론사", "제목", "URL"]
     return df.loc[mask, cols].sort_values("날짜", ascending=False)
+
+
+def cooccurrence(token_lists, stopwords, top_n=50, min_count=20):
+    """상위 단어끼리 같은 기사에 함께 나온 횟수로 네트워크를 만든다."""
+    # 단어별로 '등장한 기사 수'를 센다 (한 기사에서 여러 번 나와도 1번)
+    doc_freq = Counter(
+        w for tokens in token_lists for w in set(tokens) if w not in stopwords
+    )
+    top = {w for w, _ in doc_freq.most_common(top_n)}
+
+    # 한 기사 안에 함께 나온 상위 단어 쌍을 센다
+    pairs = Counter()
+    for tokens in token_lists:
+        words = sorted(set(tokens) & top)
+        pairs.update(combinations(words, 2))
+
+    G = nx.Graph()
+    for w in top:
+        G.add_node(w, freq=doc_freq[w])
+    for (a, b), c in pairs.items():
+        if c >= min_count:                      # 너무 드문 연결은 버린다
+            G.add_edge(a, b, weight=c)
+    G.remove_nodes_from(list(nx.isolates(G)))   # 아무와도 안 이어진 단어 제거
+    return G
+
+
+def detect_groups(G):
+    """서로 촘촘히 이어진 단어끼리 그룹(주제 덩어리)으로 묶는다."""
+    groups = greedy_modularity_communities(G, weight="weight")
+    return {w: i for i, g in enumerate(groups) for w in g}
