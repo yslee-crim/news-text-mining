@@ -3,6 +3,8 @@ from itertools import combinations
 import pandas as pd
 import networkx as nx
 from networkx.algorithms.community import greedy_modularity_communities
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.decomposition import LatentDirichletAllocation
 from kiwipiepy import Kiwi
 
 kiwi = Kiwi()
@@ -67,13 +69,11 @@ def articles_with(df, word):
 
 def cooccurrence(token_lists, stopwords, top_n=50, min_count=20):
     """상위 단어끼리 같은 기사에 함께 나온 횟수로 네트워크를 만든다."""
-    # 단어별로 '등장한 기사 수'를 센다 (한 기사에서 여러 번 나와도 1번)
     doc_freq = Counter(
         w for tokens in token_lists for w in set(tokens) if w not in stopwords
     )
     top = {w for w, _ in doc_freq.most_common(top_n)}
 
-    # 한 기사 안에 함께 나온 상위 단어 쌍을 센다
     pairs = Counter()
     for tokens in token_lists:
         words = sorted(set(tokens) & top)
@@ -83,9 +83,9 @@ def cooccurrence(token_lists, stopwords, top_n=50, min_count=20):
     for w in top:
         G.add_node(w, freq=doc_freq[w])
     for (a, b), c in pairs.items():
-        if c >= min_count:                      # 너무 드문 연결은 버린다
+        if c >= min_count:
             G.add_edge(a, b, weight=c)
-    G.remove_nodes_from(list(nx.isolates(G)))   # 아무와도 안 이어진 단어 제거
+    G.remove_nodes_from(list(nx.isolates(G)))
     return G
 
 
@@ -93,3 +93,23 @@ def detect_groups(G):
     """서로 촘촘히 이어진 단어끼리 그룹(주제 덩어리)으로 묶는다."""
     groups = greedy_modularity_communities(G, weight="weight")
     return {w: i for i, g in enumerate(groups) for w in g}
+
+
+def topic_model(token_lists, stopwords, k=5, n_words=10):
+    """LDA로 기사들을 k개 토픽으로 나눈다.
+    돌려주는 것: 토픽 요약표, 기사별 토픽 확률(기사 수 × k)"""
+    docs = [" ".join(w for w in toks if w not in stopwords) for toks in token_lists]
+    vec = CountVectorizer(max_features=2000, min_df=5)   # 5개 이상 기사에 나온 단어만
+    X = vec.fit_transform(docs)
+    lda = LatentDirichletAllocation(n_components=k, random_state=42)
+    doc_topic = lda.fit_transform(X)
+
+    vocab = vec.get_feature_names_out()
+    main = doc_topic.argmax(axis=1)
+    rows = []
+    for i, comp in enumerate(lda.components_):
+        top_words = [vocab[j] for j in comp.argsort()[-n_words:][::-1]]
+        rows.append({"토픽": f"토픽 {i + 1}",
+                     "주요 단어": ", ".join(top_words),
+                     "기사 수": int((main == i).sum())})
+    return pd.DataFrame(rows), doc_topic
